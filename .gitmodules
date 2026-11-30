@@ -1,0 +1,4 @@
+[submodule "src/UR5e_robotiq85_pick-place"]
+	path = src/UR5e_robotiq85_pick-place
+	url = https://github.com/Shu980101/UR5e_robotiq85_pick-place.git
+	branch = main

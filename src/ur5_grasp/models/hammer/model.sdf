@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<sdf version="1.6"><model name="hammer"><link name="link">
+<collision name="handle"><pose>-0.015 0 0 0 1.57079632679 0</pose><geometry><cylinder><radius>0.013</radius><length>0.232</length></cylinder></geometry></collision>
+<collision name="head"><pose>0.116 0 0 0 0 0</pose><geometry><box><size>0.030 0.081 0.040</size></box></geometry></collision>
+</link></model></sdf>

@@ -1,0 +1,18 @@
+# colcon outputs
+/build/
+/install/
+/log/
+
+# Machine-local binary fallback. Desktop setup installs the apt package.
+/local_deps/
+
+# Python/editor artifacts
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+
+# Gazebo crash artifacts
+core
+core.*

@@ -1,0 +1,195 @@
+diff --git a/ur5e_golf_pick_place/config/ur5e_gripper_controllers.yaml b/ur5e_golf_pick_place/config/ur5e_gripper_controllers.yaml
+index 891fdab..d2afa27 100644
+--- a/ur5e_golf_pick_place/config/ur5e_gripper_controllers.yaml
++++ b/ur5e_golf_pick_place/config/ur5e_gripper_controllers.yaml
+@@ -36,6 +36,24 @@ speed_scaling_state_broadcaster:
+     state_publish_rate: 100.0
+ 
+ 
++# gazebo_ros2_control 0.4.x exports legacy mimic resources with a `_mimic`
++# suffix. Publish only URDF joint names; robot_state_publisher derives the five
++# passive gripper joints from robotiq_85_left_knuckle_joint's <mimic> tags.
++joint_state_broadcaster:
++  ros__parameters:
++    joints:
++      - shoulder_pan_joint
++      - shoulder_lift_joint
++      - elbow_joint
++      - wrist_1_joint
++      - wrist_2_joint
++      - wrist_3_joint
++      - robotiq_85_left_knuckle_joint
++    interfaces:
++      - position
++      - velocity
++
++
+ force_torque_sensor_broadcaster:
+   ros__parameters:
+     sensor_name: tcp_fts_sensor
+@@ -134,4 +152,4 @@ robotiq_gripper_controller:
+     joint: 'robotiq_85_left_knuckle_joint'
+     max_effort: 100.0
+     stall_timeout: 3.0
+-    stall_velocity_threshold: 0.001
+\ No newline at end of file
++    stall_velocity_threshold: 0.001
+diff --git a/ur5e_golf_pick_place/launch/ur5e_robotiq_moveit.launch.py b/ur5e_golf_pick_place/launch/ur5e_robotiq_moveit.launch.py
+index ffe2608..ce613e6 100644
+--- a/ur5e_golf_pick_place/launch/ur5e_robotiq_moveit.launch.py
++++ b/ur5e_golf_pick_place/launch/ur5e_robotiq_moveit.launch.py
+@@ -3,8 +3,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Exec
+ from launch_ros.actions import Node
+ from launch.substitutions import LaunchConfiguration, Command
+ from launch.launch_description_sources import PythonLaunchDescriptionSource
+-from launch.event_handlers import OnProcessStart
+-from launch.event_handlers import OnProcessExit
++from launch.event_handlers import OnProcessStart, OnProcessExit
+ from launch.events import TimerEvent
+ from launch.actions import TimerAction
+ from ament_index_python.packages import get_package_share_directory
+@@ -46,6 +45,10 @@ def generate_launch_description():
+     x_arg = DeclareLaunchArgument('x', default_value='0', description='X position of the robot')
+     y_arg = DeclareLaunchArgument('y', default_value='0', description='Y position of the robot')
+     z_arg = DeclareLaunchArgument('z', default_value='0', description='Z position of the robot')
++    gui_arg = DeclareLaunchArgument(
++        'gui', default_value='false',
++        description='Start the Gazebo Classic GUI client',
++    )
+ 
+     # Include Gazebo launch file
+     gazebo = IncludeLaunchDescription(
+@@ -53,8 +56,8 @@ def generate_launch_description():
+         launch_arguments={
+             'use_sim_time': 'true',
+             'debug': 'false',
+-            'gui': 'true',
+-            'paused': 'true',
++            'gui': LaunchConfiguration('gui'),
++            'paused': 'false',
+             'world' : gazebo_world_file
+         }.items()
+     )
+@@ -93,17 +96,6 @@ def generate_launch_description():
+         output='screen',
+     )
+ 
+-    # controller manager
+-    controller_manager_node = Node(
+-        package='controller_manager',
+-        executable='ros2_control_node',
+-        parameters=[moveit_config.robot_description, joint_controllers_file],
+-        output='screen',
+-        remappings=[
+-            ("~/robot_description", "/robot_description"),
+-        ],
+-    )
+-
+     # Robot state publisher
+     robot_state_publisher = Node(
+         package='robot_state_publisher',
+@@ -147,9 +139,9 @@ def generate_launch_description():
+ 
+ 
+     delay_joint_state_broadcaster = RegisterEventHandler(
+-        OnProcessStart(
+-            target_action=controller_manager_node,
+-            on_start=[joint_state_broadcaster_spawner],
++        OnProcessExit(
++            target_action=spawn_the_robot,
++            on_exit=[joint_state_broadcaster_spawner],
+         )
+     )
+ 
+@@ -179,8 +171,8 @@ def generate_launch_description():
+     ld.add_action(x_arg)
+     ld.add_action(y_arg)
+     ld.add_action(z_arg)
++    ld.add_action(gui_arg)
+     ld.add_action(gazebo)
+-    ld.add_action(controller_manager_node)  # has to be loaded first
+     ld.add_action(spawn_the_robot)
+     ld.add_action(robot_state_publisher)
+     ld.add_action(move_group_node)
+@@ -192,4 +184,4 @@ def generate_launch_description():
+ 
+ 
+ 
+-    return ld
+\ No newline at end of file
++    return ld
+diff --git a/ur5e_golf_pick_place/urdf/2f_85.ros2_control.xacro b/ur5e_golf_pick_place/urdf/2f_85.ros2_control.xacro
+index 9782dce..131b855 100644
+--- a/ur5e_golf_pick_place/urdf/2f_85.ros2_control.xacro
++++ b/ur5e_golf_pick_place/urdf/2f_85.ros2_control.xacro
+@@ -43,7 +43,7 @@
+                     <param name="mock_sensor_commands">${mock_sensor_commands}</param>
+                     <param name="state_following_offset">0.0</param>
+                 </xacro:if>
+-                <xacro:unless value="${use_fake_hardware or sim_ignition or sim_isaac}">
++                <xacro:unless value="${use_fake_hardware or sim_gazebo or sim_ignition or sim_isaac}">
+                     <plugin>robotiq_driver/RobotiqGripperHardwareInterface</plugin>
+                     <param name="gripper_closed_position">${gripper_closed_position}</param>
+                     <param name="COM_port">${com_port}</param>
+@@ -66,46 +66,56 @@
+             <!-- When simulating we need to include the rest of the gripper joints -->
+             <xacro:if value="${sim_gazebo or use_fake_hardware or sim_isaac or sim_ignition}">
+                 <joint name="${prefix}robotiq_85_right_knuckle_joint">
+-                    <param name="">${prefix}robotiq_85_left_knuckle_joint</param>
++                    <param name="mimic">${prefix}robotiq_85_left_knuckle_joint</param>
+                     <param name="multiplier">-1</param>
+                     <xacro:unless value="${sim_ignition}">
+                         <command_interface name="position"/>
++                    </xacro:unless>
++                    <xacro:unless value="${sim_ignition}">
+                         <state_interface name="position"/>
+                         <state_interface name="velocity"/>
+                     </xacro:unless>
+                 </joint>
+                 <joint name="${prefix}robotiq_85_left_inner_knuckle_joint">
+-                    <param name="">${prefix}robotiq_85_left_knuckle_joint</param>
++                    <param name="mimic">${prefix}robotiq_85_left_knuckle_joint</param>
+                     <param name="multiplier">1</param>
+                     <xacro:unless value="${sim_ignition}">
+                         <command_interface name="position"/>
++                    </xacro:unless>
++                    <xacro:unless value="${sim_ignition}">
+                         <state_interface name="position"/>
+                         <state_interface name="velocity"/>
+                     </xacro:unless>
+                 </joint>
+                 <joint name="${prefix}robotiq_85_right_inner_knuckle_joint">
+-                    <param name="">${prefix}robotiq_85_left_knuckle_joint</param>
++                    <param name="mimic">${prefix}robotiq_85_left_knuckle_joint</param>
+                     <param name="multiplier">-1</param>
+                     <xacro:unless value="${sim_ignition}">
+                         <command_interface name="position"/>
++                    </xacro:unless>
++                    <xacro:unless value="${sim_ignition}">
+                         <state_interface name="position"/>
+                         <state_interface name="velocity"/>
+                     </xacro:unless>
+                 </joint>
+                 <joint name="${prefix}robotiq_85_left_finger_tip_joint">
+-                    <param name="">${prefix}robotiq_85_left_knuckle_joint</param>
++                    <param name="mimic">${prefix}robotiq_85_left_knuckle_joint</param>
+                     <param name="multiplier">-1</param>
+                     <xacro:unless value="${sim_ignition}">
+                         <command_interface name="position"/>
++                    </xacro:unless>
++                    <xacro:unless value="${sim_ignition}">
+                         <state_interface name="position"/>
+                         <state_interface name="velocity"/>
+                     </xacro:unless>
+                 </joint>
+                 <joint name="${prefix}robotiq_85_right_finger_tip_joint">
+-                    <param name="">${prefix}robotiq_85_left_knuckle_joint</param>
++                    <param name="mimic">${prefix}robotiq_85_left_knuckle_joint</param>
+                     <param name="multiplier">1</param>
+                     <xacro:unless value="${sim_ignition}">
+                         <command_interface name="position"/>
++                    </xacro:unless>
++                    <xacro:unless value="${sim_ignition}">
+                         <state_interface name="position"/>
+                         <state_interface name="velocity"/>
+                     </xacro:unless>
