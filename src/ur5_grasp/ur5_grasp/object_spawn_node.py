@@ -73,7 +73,9 @@ class ObjectSpawnNode(Node):
             'table.name': 'ur5_grasp_table',
             'table.x': 0.65,
             'table.y': 0.0,
-            'table.surface_z': 0.76,
+            # The URDF mounts base_link at world Z=0.805 m; a -0.045 m
+            # base-frame surface therefore remains at world Z=0.760 m.
+            'table.surface_z': -0.045,
             'table.size': [1.0, 0.8, 0.06],
             'table.color': [0.32, 0.36, 0.42, 1.0],
             'duplo.size': [0.0631, 0.0310, 0.0231],
@@ -177,8 +179,11 @@ class ObjectSpawnNode(Node):
     def _candidate_cb(self, msg: GraspCandidate):
         """Take one immutable snapshot; later camera messages cannot alter it."""
         try:
+            object_class = msg.object_class.strip().lower()
+            if object_class not in ('duplo', 'hammer'):
+                object_class = self.object_class
             snapshot = candidate_snapshot(
-                self.object_class,
+                object_class,
                 pose_snapshot(
                     msg.object_pose.header.frame_id,
                     (

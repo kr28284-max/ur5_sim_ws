@@ -17,7 +17,9 @@ object_spawn_node:
       name: ur5_grasp_table
       x: 0.65
       y: 0.0
-      surface_z: 0.76
+      # base_link is at world Z=0.805 m. Keep the physical tabletop at
+      # world Z=0.760 m, so its planning/spawn-frame height is -0.045 m.
+      surface_z: -0.045
       size: [1.0, 0.8, 0.06]
       color: [0.32, 0.36, 0.42, 1.0]
     duplo:
@@ -48,7 +50,8 @@ planning_scene_node:
       name: ur5_grasp_table
       x: 0.65
       y: 0.0
-      surface_z: 0.76
+      # Must match object_spawn_node in the shared base_link frame.
+      surface_z: -0.045
       size: [1.0, 0.8, 0.06]
     duplo:
       size: [0.0631, 0.0310, 0.0231]
@@ -58,3 +61,83 @@ planning_scene_node:
       handle_diameter: 0.026
       head_thickness: 0.030
       head_height: 0.040
+
+ur5_executor_node:
+  ros__parameters:
+    planning_frame: base_link
+    move_group_name: arm_manipulator
+    end_effector_link: tool0
+    move_group_action: /move_action
+    object_class: duplo
+    tf_timeout_sec: 0.5
+    server_timeout_sec: 10.0
+    result_timeout_sec: 20.0
+    planning_time_sec: 3.0
+    planning_attempts: 5
+    position_tolerance_m: 0.005
+    orientation_tolerance_rad: 0.05
+    # grasp_pose is the jaw contact frame; tool0 is at the gripper base.
+    tcp_offset_z_m: 0.162
+    pregrasp_distance_m: 0.10
+    lift_distance_z_m: 0.12
+    place:
+      x: 0.75
+      y: 0.20
+      # Release slightly above the collision surface; Gazebo settles it.
+      clearance_z_m: 0.005
+      approach_height_m: 0.12
+      retreat_height_m: 0.12
+    cartesian_step_m: 0.005
+    cartesian_jump_rad: 0.35
+    min_cartesian_fraction: 0.999
+    velocity_scale: 0.20
+    acceleration_scale: 0.10
+    # Keep false until the planning-only result is checked in RViz/Gazebo.
+    execution_enabled: false
+    # Initial integration uses known Gazebo XYZ and stops while holding it.
+    task_mode: pick_only
+    gripper:
+      open_position: 0.0
+      # Duplo is 63.1 mm along the current closing axis. Do not command the
+      # 0.79 fully-closed position, which pushes the light block sideways.
+      closed_position: 0.15
+      max_effort: 20.0
+    gazebo:
+      robot_model: cobot
+      # Use a stable arm link: attaching to a fingertip and then closing that
+      # finger over-constrains Gazebo and causes contact oscillation.
+      robot_link: wrist_3_link
+      object_model: grasp_object
+      object_link: link
+    touch_links:
+      - robotiq_85_base_link
+      - robotiq_85_left_knuckle_link
+      - robotiq_85_right_knuckle_link
+      - robotiq_85_left_finger_link
+      - robotiq_85_right_finger_link
+      - robotiq_85_left_inner_knuckle_link
+      - robotiq_85_right_inner_knuckle_link
+      - robotiq_85_left_finger_tip_link
+      - robotiq_85_right_finger_tip_link
+    object:
+      x: 0.45
+      y: 0.0
+    table:
+      surface_z: -0.045
+    duplo:
+      size: [0.0631, 0.0310, 0.0231]
+      # Object-local grasp point. Actual camera XYZ is discarded.
+      grasp_offset_xyz_m: [0.0, 0.0, 0.0]
+    hammer:
+      # Center of the modeled handle, relative to the modeled object origin.
+      grasp_offset_xyz_m: [-0.015, 0.0, 0.0]
+      length: 0.262
+      head_width: 0.081
+      handle_diameter: 0.026
+      head_thickness: 0.030
+      head_height: 0.040
+
+vision_candidate_node:
+  ros__parameters:
+    default_object_class: duplo
+    candidate_max_age_sec: 2.0

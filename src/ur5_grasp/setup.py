@@ -32,5 +32,10 @@ setup(
     entry_points={'console_scripts': [
         'object_spawn_node = ur5_grasp.object_spawn_node:main',
         'planning_scene_node = ur5_grasp.planning_scene_node:main',
+        'ur5_executor_node = ur5_grasp.ur5_executor_node:main',
+        'manual_pick_node = ur5_grasp.manual_pick_node:main',
+        'vision_candidate_node = ur5_grasp.vision_candidate_node:main',
+        'domain_bridge_node = ur5_grasp.domain_bridge_node:main',
+        'offline_omx_node = ur5_grasp.offline_omx_node:main',
     ]},
 )

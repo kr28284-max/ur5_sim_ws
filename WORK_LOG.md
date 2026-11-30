@@ -121,3 +121,51 @@ have been added for integration.
 - Added portable environment, dependency bootstrap, version reference, and
   desktop restore documentation.
 - Excluded generated `build/install/log` trees and machine-local binaries.
+
+## Stage 5 source implementation: UR5 planning backend (2026-11-30)
+
+- Added a planning-only UR5 executor consuming immutable
+  `/grasp/ur5/candidate` requests.
+- Preserved the measured object-to-grasp translation while remapping the
+  object to the fixed Gazebo position.
+- Added MoveIt planning for both local-Z 180-degree TCP symmetry candidates
+  and deterministic joint-path-cost selection.
+- Added `/grasp/ur5/result` and `/grasp/ur5/selected_pregrasp_pose` outputs;
+  no trajectory is executed at this stage.
+- Extended `GraspCandidate` with `object_class` and changed the router to pair
+  object/grasp poses by identical timestamp.
+- Added router `fallback_backend` selection (`rb3_dummy` by default, `ur5`
+  for integration) without duplicate dummy execution.
+- Corrected table height semantics: `base_link` is at world Z=0.805 m, so a
+  world-Z=0.760 m tabletop is represented as base-link Z=-0.045 m.
+- ROS-independent UR5 helper tests pass 14/14. Interface-dependent build and
+  router tests require regeneration of `grasp_interfaces` after this change.
+## 2026-11-30 - UR5 guarded PICK/LIFT executor
+
+- Added the 0.162 m jaw-contact-to-`tool0` TCP offset.
+- Both symmetric candidates now require complete collision-checked
+  PRE-GRASP, Cartesian PICK, and vertical LIFT plans.
+- Added optional exact-trajectory execution, Robotiq OPEN/CLOSE, Gazebo link
+  attach, and failure-time detach recovery.
+- Execution remains disabled by default pending MoveIt attached-object scene
+  synchronization and PLACE/OPEN.
+
+## 2026-11-30 - Complete guarded pick/place sequence
+
+- Added collision-checked TRANSFER and Cartesian PLACE/RETREAT paths.
+- Added MoveIt attached collision objects using the Duplo/hammer primitives
+  and the measured object-to-tool relative transform.
+- Synchronized MoveIt attach/detach state with Gazebo Link Attacher.
+- The grasp target is temporarily removed only during approach, restored in
+  planning-only mode, and reinserted at the configured place pose after OPEN.
+- Added `place.*` and Robotiq `touch_links` configuration. Execution remains
+  opt-in until the first planning-only integration result is accepted.
+
+## 2026-11-30 - Physical 6D pose to UR5 simulation bridge
+
+- Preserved fixed Gazebo XYZ while applying the physical object quaternion.
+- Preserved the physical object-to-grasp offset and grasp quaternion for the
+  UR5 `tool0` target, including its 180-degree parallel-jaw alternative.
+- Added an isolated two-domain bridge: `GraspCandidate` physical-to-simulation
+  and `GraspExecutionResult` simulation-to-physical.
+- Kept physical and simulated TF, joint states, and MoveIt actions isolated.

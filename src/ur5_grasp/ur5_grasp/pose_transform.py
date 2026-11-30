@@ -81,6 +81,27 @@ def compose_pose(
     )
 
 
+def relative_pose(
+    parent_position: Sequence[float],
+    parent_quaternion: Sequence[float],
+    child_position: Sequence[float],
+    child_quaternion: Sequence[float],
+) -> Tuple[Vector3, Quaternion]:
+    """Express a world-frame child pose in the parent pose's local frame."""
+    if len(parent_position) != 3 or len(child_position) != 3:
+        raise ValueError('positions must contain x, y, z')
+    px, py, pz, pw = normalize_quaternion(parent_quaternion)
+    inverse = (-px, -py, -pz, pw)
+    displacement = tuple(
+        float(child_position[index]) - float(parent_position[index])
+        for index in range(3)
+    )
+    return (
+        rotate_vector(inverse, displacement),
+        multiply_quaternions(inverse, child_quaternion),
+    )
+
+
 def grasp_to_tcp_quaternion(grasp_quaternion: Sequence[float]) -> Quaternion:
     """Map the vision grasp frame to the Robotiq ``tool0`` frame.
 

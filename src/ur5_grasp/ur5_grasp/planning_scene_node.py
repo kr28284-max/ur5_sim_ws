@@ -65,7 +65,8 @@ class PlanningSceneNode(Node):
             'table.name': 'ur5_grasp_table',
             'table.x': 0.65,
             'table.y': 0.0,
-            'table.surface_z': 0.76,
+            # Keep this in the same base_link frame as Gazebo spawning.
+            'table.surface_z': -0.045,
             'table.size': [1.0, 0.8, 0.06],
             'duplo.size': [0.0631, 0.0310, 0.0231],
             'hammer.length': 0.262,
@@ -196,8 +197,11 @@ class PlanningSceneNode(Node):
 
     def _candidate_cb(self, msg: GraspCandidate):
         try:
+            object_class = msg.object_class.strip().lower()
+            if object_class not in ('duplo', 'hammer'):
+                object_class = self.object_class
             snapshot = candidate_snapshot(
-                self.object_class,
+                object_class,
                 pose_snapshot(
                     msg.object_pose.header.frame_id,
                     (
@@ -241,10 +245,9 @@ class PlanningSceneNode(Node):
                 f'Object q={object_q}, RPY={quaternion_to_rpy(object_q)}\n'
                 f'Grasp q={grasp_q}, RPY={quaternion_to_rpy(grasp_q)}'
             )
-            self._queue_scene(
-                [self._collision_object(snapshot.object_class, object_q)],
-                f'{snapshot.object_class} snapshot object',
-            )
+            # The executor owns the target object's remove/attach/restore
+            # lifecycle from this immutable snapshot. Queuing another world
+            # update here would race with its collision-checked PICK plan.
         except (ValueError, tf2_ros.TransformException) as exc:
             self.get_logger().error(f'Rejected PlanningScene snapshot: {exc}')
 

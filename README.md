@@ -86,15 +86,16 @@ Implemented:
 - immutable `GraspCandidate` snapshots;
 - object quaternion TF conversion with fixed simulation XYZ;
 - synchronized Gazebo and MoveIt PlanningScene object geometry;
-- vision-grasp to `tool0` quaternion mapping and 180-degree symmetric pose.
+- vision-grasp to `tool0` quaternion mapping and 180-degree symmetric pose;
+- guarded UR5 pick/place executor with collision-aware symmetric-candidate
+  planning and synchronized Gazebo/MoveIt attachment;
+- fixed-position grasp remapping and joint-path-cost selection;
+- router-selectable `rb3_dummy`/`ur5` fallback with timestamp-paired snapshots;
+- isolated physical-to-simulation domain bridge for candidates and results.
 
 Not implemented yet:
 
-- router UR5 backend;
-- MoveIt IK/collision candidate selection;
-- planning-only UR5 executor;
-- Gazebo grasp trajectory and Link Attacher sequence;
-- ROS domain 4 to 44 sensor-only bridge.
+- hammer-specific live-camera integration validation.
 
 See [WORK_LOG.md](WORK_LOG.md) for detailed verification history.
 # ur5_sim_ws
