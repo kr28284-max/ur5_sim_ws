@@ -41,7 +41,7 @@ def duplo_sdf(name: str, size: Sequence[float], mass: float, color: Sequence[flo
     ixx, iyy, izz = _box_inertia(mass, size)
     rgba = ' '.join(str(float(value)) for value in color)
     return f'''<?xml version="1.0"?>
-<sdf version="1.6"><model name="{name}"><static>false</static><link name="link">
+<sdf version="1.6"><model name="{name}"><static>false</static><link name="link"><gravity>0</gravity>
   {_inertial(mass, ixx, iyy, izz)}
   <collision name="body_collision"><geometry><box><size>{sx} {sy} {sz}</size></box></geometry>
     <surface><friction><ode><mu>1.0</mu><mu2>1.0</mu2></ode></friction></surface>
