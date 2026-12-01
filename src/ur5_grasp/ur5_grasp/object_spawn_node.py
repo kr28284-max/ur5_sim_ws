@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import time
 from typing import Deque, Sequence
 
 import rclpy
@@ -52,6 +53,7 @@ class ObjectSpawnNode(Node):
         self.current_item = None
         self.phase = 'waiting'
         self.future = None
+        self.spawn_not_before = 0.0
         self.create_subscription(String, '/grasp/target_class', self._class_cb, 10)
         self.create_subscription(
             GraspCandidate, '/grasp/ur5/candidate', self._candidate_cb, 10
@@ -249,10 +251,22 @@ class ObjectSpawnNode(Node):
             return
         if self.future is not None and not self.future.done():
             return
+        if self.phase == 'settling_delete':
+            if time.monotonic() < self.spawn_not_before:
+                return
+            self._send_spawn()
+            return
         if self.future is not None:
             response = self.future.result()
             if self.phase == 'deleting':
-                self._send_spawn()
+                # Gazebo acknowledges DeleteEntity before the world has always
+                # removed the model. Re-spawning the same name immediately can
+                # therefore create a model that the pending deletion removes
+                # on a later simulation update. Wait briefly before spawning
+                # the replacement so link-attacher can resolve it reliably.
+                self.future = None
+                self.phase = 'settling_delete'
+                self.spawn_not_before = time.monotonic() + 0.5
                 return
             if response is None or not response.success:
                 message = 'no response' if response is None else response.status_message
