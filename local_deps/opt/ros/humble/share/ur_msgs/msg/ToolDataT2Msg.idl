@@ -1,0 +1,19 @@
+// generated from rosidl_adapter/resource/msg.idl.em
+// with input from ur_msgs/msg/ToolDataT2Msg.msg
+// generated code does not contain a copyright notice
+
+
+module ur_msgs {
+  module msg {
+    @verbatim (language="comment", text=
+      "Measured output of connector T2 (Tool Flange V2, PolyScope X 10.15 or later)." "\n"
+      "The GPIO controller publishes this only while the robot reports that connector T2 is present." "\n"
+      "Both fields are measurements, not the commanded setpoint. They are NaN when the controller" "\n"
+      "did not accept the T2 RTDE fields.")
+    struct ToolDataT2Msg {
+      float tool_output_voltage;
+
+      float tool_current;
+    };
+  };
+};
