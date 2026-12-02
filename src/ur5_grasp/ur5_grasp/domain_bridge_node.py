@@ -10,6 +10,7 @@ from grasp_interfaces.msg import GraspCandidate, GraspExecutionResult
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from std_msgs.msg import Bool
 
 
 def _domain_from_environment(name: str, default: int) -> int:
@@ -22,7 +23,13 @@ def _domain_from_environment(name: str, default: int) -> int:
 class PhysicalDomainNode(Node):
     """Forward physical fallback candidates into the simulation domain."""
 
-    def __init__(self, context, simulation_publisher, domains):
+    def __init__(
+        self,
+        context,
+        simulation_publisher,
+        simulation_reset_publisher,
+        domains,
+    ):
         super().__init__('ur5_bridge_physical', context=context)
         self.simulation_publisher = simulation_publisher
         self.result_publisher = self.create_publisher(
@@ -34,6 +41,13 @@ class PhysicalDomainNode(Node):
             self._candidate_cb,
             10,
         )
+        self.simulation_reset_publisher = simulation_reset_publisher
+        self.reset_done_publisher = self.create_publisher(
+            Bool, '/grasp/ur5/reset_done', 10
+        )
+        self.create_subscription(
+            Bool, '/grasp/ur5/reset', self._reset_cb, 10
+        )
         self.get_logger().info(
             f'Physical bridge ready: domain {domains[0]} -> {domains[1]}'
         )
@@ -44,6 +58,10 @@ class PhysicalDomainNode(Node):
             'Forwarded physical object/grasp 6D candidate to UR5 simulation'
         )
 
+    def _reset_cb(self, msg: Bool):
+        self.simulation_reset_publisher.publish(copy.deepcopy(msg))
+        self.get_logger().info('Forwarded UR5 reset request to simulation')
+
 
 class SimulationDomainNode(Node):
     """Forward simulation execution results back to the physical router."""
@@ -53,11 +71,21 @@ class SimulationDomainNode(Node):
         self.candidate_publisher = self.create_publisher(
             GraspCandidate, '/grasp/ur5/candidate', 10
         )
+        self.reset_publisher = self.create_publisher(
+            Bool, '/grasp/ur5/reset', 10
+        )
         self.physical_publisher = None
+        self.physical_reset_done_publisher = None
         self.create_subscription(
             GraspExecutionResult,
             '/grasp/ur5/result',
             self._result_cb,
+            10,
+        )
+        self.create_subscription(
+            Bool,
+            '/grasp/ur5/reset_done',
+            self._reset_done_cb,
             10,
         )
         self.get_logger().info(
@@ -70,6 +98,15 @@ class SimulationDomainNode(Node):
             return
         self.physical_publisher.publish(copy.deepcopy(msg))
         self.get_logger().info('Forwarded UR5 result to physical router')
+
+    def _reset_done_cb(self, msg: Bool):
+        if self.physical_reset_done_publisher is None:
+            self.get_logger().error(
+                'Physical reset result publisher is unavailable'
+            )
+            return
+        self.physical_reset_done_publisher.publish(copy.deepcopy(msg))
+        self.get_logger().info('Forwarded UR5 reset result to physical router')
 
 
 def main(args=None):
@@ -91,9 +128,13 @@ def main(args=None):
     physical_node = PhysicalDomainNode(
         physical_context,
         simulation_node.candidate_publisher,
+        simulation_node.reset_publisher,
         domains,
     )
     simulation_node.physical_publisher = physical_node.result_publisher
+    simulation_node.physical_reset_done_publisher = (
+        physical_node.reset_done_publisher
+    )
     physical_executor = SingleThreadedExecutor(context=physical_context)
     simulation_executor = SingleThreadedExecutor(context=simulation_context)
     physical_executor.add_node(physical_node)

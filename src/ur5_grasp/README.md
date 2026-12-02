@@ -103,8 +103,9 @@ OpenMANIPULATOR eye-in-hand camera TF. The simulation does not publish a
 camera mount TF. Physical XYZ never contributes to the simulated grasp point.
 
 For the complete physical fallback workflow, `domain_bridge_node` forwards
-only `/grasp/ur5/candidate` from the physical domain to simulation domain 44
-and returns `/grasp/ur5/result` in the opposite direction. Set
+`/grasp/ur5/candidate` and `/grasp/ur5/reset` from the physical domain to
+simulation domain 44. It returns `/grasp/ur5/result` and
+`/grasp/ur5/reset_done` in the opposite direction. Set
 `GRASP_PHYSICAL_DOMAIN_ID` if the physical system does not use domain 4. The
 physical Router remains responsible for the OpenMANIPULATOR-X feasibility
 decision; no camera stream, TF, joint state, or MoveIt action crosses domains.
@@ -117,3 +118,17 @@ without the physical controller. The normal domain bridge then exercises
 the same fallback candidate path into the isolated UR5 simulation. Camera
 poses still require a known table/base-to-camera transform in the camera
 domain, independent of the UR5 TF tree.
+
+## Continuous pick reset
+
+Before every keyboard `1` sequence, the physical Router enters `RESETTING`
+and waits for `/grasp/ur5/reset_done`. The simulation executor serializes this
+with candidate execution, detaches a held Gazebo/MoveIt object when needed,
+opens the gripper, plans and executes the configured six-joint HOME target,
+and asks `object_spawn_node` to delete the old model. Recognition starts only
+after all reset stages succeed.
+
+For a routed candidate, `object_spawn_node` publishes the candidate's exact
+header on `/grasp/ur5/object_ready` only after Gazebo acknowledges the new
+model spawn. The executor waits for that matching header before planning, so
+replacement of the previous object cannot race the next grasp.

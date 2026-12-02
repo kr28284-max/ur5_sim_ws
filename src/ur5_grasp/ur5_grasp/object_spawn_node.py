@@ -17,7 +17,7 @@ from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
-from std_msgs.msg import String
+from std_msgs.msg import Bool, Header, String
 
 from ur5_grasp.model_factory import duplo_sdf, hammer_sdf, table_sdf
 from ur5_grasp.pose_transform import (
@@ -36,6 +36,7 @@ class SpawnItem:
     xml: str
     pose: Pose
     label: str
+    ready_header: Header | None = None
 
 
 class ObjectSpawnNode(Node):
@@ -54,9 +55,20 @@ class ObjectSpawnNode(Node):
         self.phase = 'waiting'
         self.future = None
         self.spawn_not_before = 0.0
+        self.reset_pending = False
+        self.reset_settle_not_before = 0.0
+        self.object_ready_pub = self.create_publisher(
+            Header, '/grasp/ur5/object_ready', 10
+        )
+        self.object_reset_done_pub = self.create_publisher(
+            Bool, '/grasp/ur5/object_reset_done', 10
+        )
         self.create_subscription(String, '/grasp/target_class', self._class_cb, 10)
         self.create_subscription(
             GraspCandidate, '/grasp/ur5/candidate', self._candidate_cb, 10
+        )
+        self.create_subscription(
+            Bool, '/grasp/ur5/object_reset', self._reset_cb, 10
         )
         self.timer = self.create_timer(0.1, self._tick)
 
@@ -180,6 +192,11 @@ class ObjectSpawnNode(Node):
 
     def _candidate_cb(self, msg: GraspCandidate):
         """Take one immutable snapshot; later camera messages cannot alter it."""
+        if self.reset_pending:
+            self.get_logger().warn(
+                'Ignored UR5 candidate while object reset is in progress'
+            )
+            return
         try:
             object_class = msg.object_class.strip().lower()
             if object_class not in ('duplo', 'hammer'):
@@ -220,9 +237,28 @@ class ObjectSpawnNode(Node):
             quaternion = self._orientation_in_planning_frame(
                 msg.object_pose, snapshot.object_pose.orientation
             )
-            self.items.append(self._object_item(snapshot.object_class, quaternion))
+            item = self._object_item(snapshot.object_class, quaternion)
+            self.items.append(SpawnItem(
+                item.name,
+                item.xml,
+                item.pose,
+                item.label,
+                msg.header,
+            ))
         except (ValueError, tf2_ros.TransformException) as exc:
             self.get_logger().error(f'Rejected UR5 object snapshot: {exc}')
+
+    def _reset_cb(self, msg: Bool):
+        if not msg.data:
+            return
+        if self.reset_pending:
+            self.get_logger().warn('Object reset is already in progress')
+            return
+        self.reset_pending = True
+        self.items = deque(
+            item for item in self.items if item.label != 'object'
+        )
+        self.get_logger().info('Gazebo object reset requested')
 
     def _orientation_in_planning_frame(self, source: PoseStamped, quaternion):
         target = str(self.get_parameter('planning_frame').value)
@@ -251,13 +287,50 @@ class ObjectSpawnNode(Node):
             return
         if self.future is not None and not self.future.done():
             return
-        if self.phase == 'settling_delete':
+        if self.phase == 'reset_settling':
+            if time.monotonic() < self.reset_settle_not_before:
+                return
+            self.reset_pending = False
+            self.phase = 'waiting'
+            self.current_item = None
+            self.object_reset_done_pub.publish(Bool(data=True))
+            self.get_logger().info('Gazebo object reset completed')
+            return
+        if (
+            self.phase == 'settling_delete'
+            and self.reset_pending
+            and self.current_item.label == 'object'
+        ):
+            self.current_item = None
+            self.phase = 'waiting'
+        elif self.phase == 'settling_delete':
             if time.monotonic() < self.spawn_not_before:
                 return
             self._send_spawn()
             return
         if self.future is not None:
             response = self.future.result()
+            if self.phase == 'reset_deleting':
+                success = self._delete_succeeded(response)
+                if not success:
+                    message = (
+                        'no response'
+                        if response is None
+                        else response.status_message
+                    )
+                    self.get_logger().error(
+                        f'Gazebo object reset failed: {message}'
+                    )
+                    self.reset_pending = False
+                    self.phase = 'waiting'
+                    self.future = None
+                    self.current_item = None
+                    self.object_reset_done_pub.publish(Bool(data=False))
+                    return
+                self.future = None
+                self.phase = 'reset_settling'
+                self.reset_settle_not_before = time.monotonic() + 0.5
+                return
             if self.phase == 'deleting':
                 # Gazebo acknowledges DeleteEntity before the world has always
                 # removed the model. Re-spawning the same name immediately can
@@ -277,8 +350,21 @@ class ObjectSpawnNode(Node):
                 self.get_logger().info(
                     f'Gazebo {self.current_item.label} registered: {self.current_item.name}'
                 )
+                if (
+                    self.current_item.ready_header is not None
+                    and not self.reset_pending
+                ):
+                    self.object_ready_pub.publish(
+                        self.current_item.ready_header
+                    )
             self.future = None
             self.current_item = None
+        if self.reset_pending:
+            request = DeleteEntity.Request()
+            request.name = str(self.get_parameter('object_name').value)
+            self.phase = 'reset_deleting'
+            self.future = self.delete_client.call_async(request)
+            return
         if not self.items:
             return
         self.current_item = self.items.popleft()
@@ -298,6 +384,15 @@ class ObjectSpawnNode(Node):
         request.reference_frame = str(self.get_parameter('reference_frame').value)
         self.phase = 'spawning'
         self.future = self.spawn_client.call_async(request)
+
+    @staticmethod
+    def _delete_succeeded(response) -> bool:
+        if response is None:
+            return False
+        if response.success:
+            return True
+        message = response.status_message.lower()
+        return 'not exist' in message or 'does not exist' in message
 
 
 def main(args=None):

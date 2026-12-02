@@ -21,6 +21,7 @@ from moveit_msgs.msg import (
     AttachedCollisionObject,
     CollisionObject,
     Constraints,
+    JointConstraint,
     MoveItErrorCodes,
     OrientationConstraint,
     PlanningScene,
@@ -35,7 +36,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from shape_msgs.msg import SolidPrimitive
-from std_msgs.msg import String
+from std_msgs.msg import Bool, Header, String
 
 from ur5_grasp.planning_helpers import (
     trajectory_path_cost,
@@ -54,6 +55,10 @@ from ur5_grasp.snapshot import candidate_snapshot, pose_snapshot
 
 class Ur5ExecutorNode(Node):
     """Plan symmetric TCP candidates and optionally execute through LIFT."""
+
+    IDLE = 'IDLE'
+    EXECUTING = 'EXECUTING'
+    RESETTING = 'RESETTING'
 
     def __init__(self):
         super().__init__('ur5_executor_node')
@@ -107,6 +112,12 @@ class Ur5ExecutorNode(Node):
         self.selected_pub = self.create_publisher(
             PoseStamped, '/grasp/ur5/selected_pregrasp_pose', 10
         )
+        self.reset_done_pub = self.create_publisher(
+            Bool, '/grasp/ur5/reset_done', 10
+        )
+        self.object_reset_pub = self.create_publisher(
+            Bool, '/grasp/ur5/object_reset', 10
+        )
         self.create_subscription(
             String, '/grasp/target_class', self._class_cb, 10
         )
@@ -117,8 +128,34 @@ class Ur5ExecutorNode(Node):
             10,
             callback_group=self.callback_group,
         )
+        self.create_subscription(
+            Bool,
+            '/grasp/ur5/reset',
+            self._reset_cb,
+            10,
+            callback_group=self.callback_group,
+        )
+        self.create_subscription(
+            Bool,
+            '/grasp/ur5/object_reset_done',
+            self._object_reset_done_cb,
+            10,
+            callback_group=self.callback_group,
+        )
+        self.create_subscription(
+            Header,
+            '/grasp/ur5/object_ready',
+            self._object_ready_cb,
+            10,
+            callback_group=self.callback_group,
+        )
         self.state_lock = threading.Lock()
-        self.busy = False
+        self.state_changed = threading.Condition(self.state_lock)
+        self.operation = self.IDLE
+        self.object_reset_result = None
+        self.ready_objects = set()
+        self.gazebo_attached = False
+        self.scene_attached_object = None
         mode = (
             'execution enabled'
             if bool(self.get_parameter('execution_enabled').value)
@@ -138,6 +175,8 @@ class Ur5ExecutorNode(Node):
             'tf_timeout_sec': 0.5,
             'server_timeout_sec': 10.0,
             'result_timeout_sec': 20.0,
+            'object_reset_timeout_sec': 15.0,
+            'object_ready_timeout_sec': 10.0,
             'planning_time_sec': 3.0,
             'planning_attempts': 5,
             'position_tolerance_m': 0.005,
@@ -160,6 +199,18 @@ class Ur5ExecutorNode(Node):
             'gripper.open_position': 0.0,
             'gripper.closed_position': 0.15,
             'gripper.max_effort': 20.0,
+            'home.joint_names': [
+                'shoulder_pan_joint',
+                'shoulder_lift_joint',
+                'elbow_joint',
+                'wrist_1_joint',
+                'wrist_2_joint',
+                'wrist_3_joint',
+            ],
+            'home.joint_positions': [
+                0.0, -1.57, 0.0, -1.57, 0.0, 0.0,
+            ],
+            'home.joint_tolerance_rad': 0.01,
             'gazebo.robot_model': 'cobot',
             # The fixed Robotiq base joint is collapsed by Gazebo. wrist_3 is
             # stable while the articulated fingers close around the object.
@@ -202,12 +253,12 @@ class Ur5ExecutorNode(Node):
 
     def _candidate_cb(self, msg: GraspCandidate):
         with self.state_lock:
-            if self.busy:
+            if self.operation != self.IDLE:
                 self.get_logger().warn(
-                    'UR5 executor is busy; candidate ignored'
+                    f'UR5 executor is {self.operation}; candidate ignored'
                 )
                 return
-            self.busy = True
+            self.operation = self.EXECUTING
             object_class = msg.object_class.strip().lower()
             if object_class not in ('duplo', 'hammer'):
                 object_class = self.object_class
@@ -219,6 +270,37 @@ class Ur5ExecutorNode(Node):
         )
         thread.start()
 
+    def _reset_cb(self, msg: Bool):
+        if not msg.data:
+            return
+        with self.state_lock:
+            if self.operation != self.IDLE:
+                self.get_logger().error(
+                    f'Cannot reset while executor is {self.operation}'
+                )
+                self.reset_done_pub.publish(Bool(data=False))
+                return
+            self.operation = self.RESETTING
+            self.object_reset_result = None
+            self.ready_objects.clear()
+        threading.Thread(
+            target=self._perform_reset,
+            daemon=True,
+            name='ur5-reset',
+        ).start()
+
+    def _object_reset_done_cb(self, msg: Bool):
+        with self.state_changed:
+            if self.operation != self.RESETTING:
+                return
+            self.object_reset_result = bool(msg.data)
+            self.state_changed.notify_all()
+
+    def _object_ready_cb(self, msg: Header):
+        with self.state_changed:
+            self.ready_objects.add((msg.stamp.sec, msg.stamp.nanosec))
+            self.state_changed.notify_all()
+
     def _plan_candidate(self, msg: GraspCandidate, object_class: str):
         desired = PoseStamped()
         command = PoseStamped()
@@ -228,6 +310,9 @@ class Ur5ExecutorNode(Node):
         object_moved = False
         execution_started = False
         try:
+            self._wait_for_object_ready(
+                (msg.header.stamp.sec, msg.header.stamp.nanosec)
+            )
             snapshot = candidate_snapshot(
                 object_class,
                 self._snapshot_pose(msg.object_pose),
@@ -457,9 +542,13 @@ class Ur5ExecutorNode(Node):
             # block out of the jaws while chasing a fully closed setpoint.
             self._set_link_attachment(True)
             attached = True
+            with self.state_lock:
+                self.gazebo_attached = True
             object_moved = True
             self._apply_attached_scene(attached_object)
             scene_attached = True
+            with self.state_lock:
+                self.scene_attached_object = copy.deepcopy(attached_object)
             self._command_gripper(
                 float(self.get_parameter('gripper.closed_position').value),
                 'PARTIAL CLOSE',
@@ -489,6 +578,8 @@ class Ur5ExecutorNode(Node):
             )
             self._set_link_attachment(False)
             attached = False
+            with self.state_lock:
+                self.gazebo_attached = False
             self._apply_detached_scene(
                 attached_object,
                 snapshot.object_class,
@@ -496,6 +587,8 @@ class Ur5ExecutorNode(Node):
                 object_q,
             )
             scene_attached = False
+            with self.state_lock:
+                self.scene_attached_object = None
             world_removed = False
             retreat_pose = copy.deepcopy(tool_place.pose)
             retreat_pose.position.z += float(
@@ -527,6 +620,8 @@ class Ur5ExecutorNode(Node):
             if attached:
                 try:
                     self._set_link_attachment(False)
+                    with self.state_lock:
+                        self.gazebo_attached = False
                 except Exception as detach_exc:
                     self.get_logger().error(
                         f'failed to detach object during recovery: {detach_exc}'
@@ -534,6 +629,8 @@ class Ur5ExecutorNode(Node):
             if scene_attached:
                 try:
                     self._apply_detached_scene(attached_object)
+                    with self.state_lock:
+                        self.scene_attached_object = None
                 except Exception as scene_exc:
                     self.get_logger().error(
                         'failed to clear MoveIt attached object during '
@@ -560,8 +657,82 @@ class Ur5ExecutorNode(Node):
                 message=str(exc),
             )
         finally:
+            with self.state_changed:
+                self.operation = self.IDLE
+                self.state_changed.notify_all()
+
+    def _wait_for_object_ready(self, key):
+        timeout = float(
+            self.get_parameter('object_ready_timeout_sec').value
+        )
+        deadline = time.monotonic() + timeout
+        with self.state_changed:
+            while rclpy.ok() and key not in self.ready_objects:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise RuntimeError(
+                        'Gazebo object creation timed out for candidate '
+                        f'{key[0]}.{key[1]:09d}'
+                    )
+                self.state_changed.wait(timeout=min(remaining, 0.1))
+            if key not in self.ready_objects:
+                raise RuntimeError('Gazebo object creation was interrupted')
+            self.ready_objects.remove(key)
+
+    def _perform_reset(self):
+        success = False
+        try:
             with self.state_lock:
-                self.busy = False
+                gazebo_attached = self.gazebo_attached
+                attached_object = copy.deepcopy(
+                    self.scene_attached_object
+                )
+            if gazebo_attached:
+                self._set_link_attachment(False)
+                with self.state_lock:
+                    self.gazebo_attached = False
+            if attached_object is not None:
+                self._apply_detached_scene(attached_object)
+                with self.state_lock:
+                    self.scene_attached_object = None
+            self._command_gripper(
+                float(self.get_parameter('gripper.open_position').value),
+                'RESET OPEN',
+            )
+            home = self._plan_joint_target(
+                self.get_parameter('home.joint_names').value,
+                self.get_parameter('home.joint_positions').value,
+                'HOME',
+            )
+            self._execute(home, 'HOME')
+            self.object_reset_pub.publish(Bool(data=True))
+            self._wait_for_object_reset()
+            self._remove_world_object()
+            success = True
+            self.get_logger().info(
+                'UR5 reset completed: detached, OPEN, HOME, object removed'
+            )
+        except Exception as exc:
+            self.get_logger().error(f'UR5 reset failed: {exc}')
+        finally:
+            self.reset_done_pub.publish(Bool(data=success))
+            with self.state_changed:
+                self.operation = self.IDLE
+                self.state_changed.notify_all()
+
+    def _wait_for_object_reset(self):
+        timeout = float(
+            self.get_parameter('object_reset_timeout_sec').value
+        )
+        deadline = time.monotonic() + timeout
+        with self.state_changed:
+            while rclpy.ok() and self.object_reset_result is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise RuntimeError('Gazebo object reset timed out')
+                self.state_changed.wait(timeout=min(remaining, 0.1))
+            if self.object_reset_result is not True:
+                raise RuntimeError('Gazebo object reset was not successful')
 
     @staticmethod
     def _snapshot_pose(msg: PoseStamped):
@@ -742,7 +913,13 @@ class Ur5ExecutorNode(Node):
         ]
         return attached
 
-    def _apply_scene(self, scene: PlanningScene, label: str):
+    def _apply_scene(
+        self,
+        scene: PlanningScene,
+        label: str,
+        *,
+        allow_noop: bool = False,
+    ):
         timeout = float(self.get_parameter('server_timeout_sec').value)
         if not self.apply_planning_scene.wait_for_service(timeout_sec=timeout):
             raise RuntimeError('MoveIt planning scene service is unavailable')
@@ -753,6 +930,11 @@ class Ur5ExecutorNode(Node):
             f'{label} planning scene result',
             float(self.get_parameter('result_timeout_sec').value),
         )
+        if not response.success and allow_noop:
+            self.get_logger().info(
+                f'{label}: target was already absent; continuing'
+            )
+            return
         if not response.success:
             raise RuntimeError(f'{label} planning scene update failed')
 
@@ -773,7 +955,14 @@ class Ur5ExecutorNode(Node):
         scene = PlanningScene()
         scene.is_diff = True
         scene.world.collision_objects = [collision]
-        self._apply_scene(scene, 'remove grasp target for approach')
+        # REMOVE is intentionally idempotent. A reset or prior recovery may
+        # already have removed the world object from MoveIt while Gazebo has
+        # just spawned the timestamp-matched replacement.
+        self._apply_scene(
+            scene,
+            'remove grasp target for approach',
+            allow_noop=True,
+        )
 
     def _apply_world_object(
         self,
@@ -879,6 +1068,68 @@ class Ur5ExecutorNode(Node):
             )
             return None
         return response
+
+    def _plan_joint_target(self, names, positions, label: str):
+        names = [str(name) for name in names]
+        positions = [float(position) for position in positions]
+        if not names or len(names) != len(positions):
+            raise ValueError(
+                'HOME joint names and positions must have equal length'
+            )
+        timeout = float(self.get_parameter('server_timeout_sec').value)
+        if not self.move_group.wait_for_server(timeout_sec=timeout):
+            raise RuntimeError('MoveIt /move_action server is unavailable')
+        constraints = Constraints()
+        tolerance = float(
+            self.get_parameter('home.joint_tolerance_rad').value
+        )
+        for name, position in zip(names, positions):
+            joint = JointConstraint()
+            joint.joint_name = name
+            joint.position = position
+            joint.tolerance_above = tolerance
+            joint.tolerance_below = tolerance
+            joint.weight = 1.0
+            constraints.joint_constraints.append(joint)
+        goal = MoveGroup.Goal()
+        goal.request.group_name = self.group_name
+        goal.request.allowed_planning_time = float(
+            self.get_parameter('planning_time_sec').value
+        )
+        goal.request.num_planning_attempts = int(
+            self.get_parameter('planning_attempts').value
+        )
+        goal.request.max_velocity_scaling_factor = float(
+            self.get_parameter('velocity_scale').value
+        )
+        goal.request.max_acceleration_scaling_factor = float(
+            self.get_parameter('acceleration_scale').value
+        )
+        goal.request.goal_constraints.append(constraints)
+        goal.planning_options.plan_only = True
+        goal.planning_options.replan = False
+        goal_handle = self._wait_future(
+            self.move_group.send_goal_async(goal),
+            f'{label} goal response',
+            timeout,
+        )
+        if goal_handle is None or not goal_handle.accepted:
+            raise RuntimeError(f'{label} planning goal was rejected')
+        response = self._wait_future(
+            goal_handle.get_result_async(),
+            f'{label} planning result',
+            float(self.get_parameter('result_timeout_sec').value),
+        )
+        if (
+            response.status != GoalStatus.STATUS_SUCCEEDED
+            or response.result.error_code.val != MoveItErrorCodes.SUCCESS
+            or not response.result.planned_trajectory.joint_trajectory.points
+        ):
+            raise RuntimeError(
+                f'{label} planning failed: '
+                f'error={response.result.error_code.val}'
+            )
+        return response.result.planned_trajectory
 
     def _plan_cartesian(
         self,
