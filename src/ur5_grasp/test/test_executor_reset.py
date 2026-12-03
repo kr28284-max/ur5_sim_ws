@@ -70,11 +70,11 @@ def test_first_reset_skips_detach_and_completes(graph):
     assert results[-1].data
     assert calls == [
         'open',
-        'plan_home',
-        'execute_home',
         'request_delete',
         'object_reset',
         'remove_world',
+        'plan_home',
+        'execute_home',
     ]
     assert node.operation == node.IDLE
 

@@ -11,3 +11,12 @@ def test_generated_sdf_is_well_formed():
     ]
     for document in documents:
         assert ET.fromstring(document).tag == 'sdf'
+
+
+
+def test_hammer_disables_gravity_on_its_link():
+    root = ET.fromstring(
+        hammer_sdf('hammer', 0.262, 0.026, 0.081, 0.030, 0.040, 0.45)
+    )
+    assert root.findtext('./model/link/gravity') == 'false'
+    assert root.find('./model/gravity') is None

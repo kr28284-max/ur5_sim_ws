@@ -699,18 +699,21 @@ class Ur5ExecutorNode(Node):
                 float(self.get_parameter('gripper.open_position').value),
                 'RESET OPEN',
             )
+            # The detached object may remain in MoveIt's world scene at the
+            # gripper. Clear both simulation and collision scene before HOME
+            # planning, otherwise the HOME path can collide with it.
+            self.object_reset_pub.publish(Bool(data=True))
+            self._wait_for_object_reset()
+            self._remove_world_object()
             home = self._plan_joint_target(
                 self.get_parameter('home.joint_names').value,
                 self.get_parameter('home.joint_positions').value,
                 'HOME',
             )
             self._execute(home, 'HOME')
-            self.object_reset_pub.publish(Bool(data=True))
-            self._wait_for_object_reset()
-            self._remove_world_object()
             success = True
             self.get_logger().info(
-                'UR5 reset completed: detached, OPEN, HOME, object removed'
+                'UR5 reset completed: detached, OPEN, object removed, HOME'
             )
         except Exception as exc:
             self.get_logger().error(f'UR5 reset failed: {exc}')

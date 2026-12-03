@@ -75,7 +75,7 @@ def hammer_sdf(
     hx, hy, hz = _box_inertia(head_mass, (head_thickness, head_width, head_height))
     return f'''<?xml version="1.0"?>
 <sdf version="1.6"><model name="{name}"><static>false</static>
-  <link name="link">
+  <link name="link"><gravity>false</gravity>
     {_inertial(mass, handle_ixx + hx, handle_iyy + hy, handle_iyy + hz)}
     <collision name="handle_collision"><pose>{handle_x} 0 0 0 {math.pi / 2.0} 0</pose>
       <geometry><cylinder><radius>{radius}</radius><length>{handle_length}</length></cylinder></geometry>
